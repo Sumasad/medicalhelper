@@ -1,14 +1,184 @@
 require "lib.moonloader"
+
+script_name("MedicalHelper")
+script_version("4.1.1")
+
+------------------------------------------- Установка библиотек --------------------------------------------
+-- Недостающие библиотеки скачиваются сами, затем скрипт перезапускается. Имеющиеся файлы не трогаем.
+-- Ссылки ведут на конкретный коммит, sha - git-хеш файла: измененный или битый файл не установится.
+do
+	local dir = getWorkingDirectory()
+	local essentials = "https://raw.githubusercontent.com/ins1x/samp-essentials/3e30e3b3397846a84a534c8b7d692352243167f1/moonloader/lib/"
+	-- Копии всех библиотек лежат в папке libs нашего репозитория, url - запасной источник
+	local mirror = "https://raw.githubusercontent.com/Sumasad/medicalhelper/main/libs/"
+	local libs = {
+		{ path = "lib\\imgui.lua", url = essentials.."imgui.lua", sha = "578d5d383c85206641f6c12b6c04131fed57d3df" },
+		{ path = "lib\\MoonImGui.dll", url = essentials.."MoonImGui.dll", sha = "340f8c208b70b8a4e42bed002359e3f68849ea12" },
+		{ path = "lib\\faIcons.lua", url = essentials.."faIcons.lua", sha = "feb57143dd5785da8ebbed455b3a0bdaf6004f30" },
+		-- нужна именно rkeys 1.x: в 2.x другие функции
+		{ path = "lib\\rkeys.lua", url = "https://raw.githubusercontent.com/yummyme/DreamHelper/a5be9bcdaaa516f896cb4806ad8f475b6824213b/lib/rkeys.lua", sha = "8cb5c9bf5e90dbb0bb14789c5732f2f16ab7323a" },
+		{ path = "resource\\fonts\\fontawesome-webfont.ttf", url = "https://raw.githubusercontent.com/FortAwesome/Font-Awesome/v4.7.0/fonts/fontawesome-webfont.ttf", sha = "35acda2fa1196aad98c2adf4378a7611dd713aa3" },
+	}
+
+	local missing = {}
+	for _, lib in ipairs(libs) do
+		if not doesFileExist(dir.."\\"..lib.path) then missing[#missing + 1] = lib end
+	end
+
+	if #missing > 0 then
+		local bit = require 'bit'
+		local band, bor, bxor, rol, tobit = bit.band, bit.bor, bit.bxor, bit.rol, bit.tobit
+
+		-- SHA-1 в том виде, в каком его считает git
+		local function gitHash(data)
+			data = "blob "..#data.."\0"..data
+			local bits = #data * 8
+			data = data.."\128"..("\0"):rep((55 - #data) % 64).."\0\0\0\0"
+				..string.char(math.floor(bits / 2^24) % 256, math.floor(bits / 2^16) % 256, math.floor(bits / 2^8) % 256, bits % 256)
+			local h0, h1, h2, h3, h4 = tobit(0x67452301), tobit(0xEFCDAB89), tobit(0x98BADCFE), tobit(0x10325476), tobit(0xC3D2E1F0)
+			local w = {}
+			for pos = 1, #data, 64 do
+				for i = 0, 15 do
+					local b1, b2, b3, b4 = data:byte(pos + i * 4, pos + i * 4 + 3)
+					w[i] = tobit(b1 * 2^24 + b2 * 2^16 + b3 * 2^8 + b4)
+				end
+				for i = 16, 79 do w[i] = rol(bxor(w[i - 3], w[i - 8], w[i - 14], w[i - 16]), 1) end
+				local a, b, c, d, e = h0, h1, h2, h3, h4
+				for i = 0, 79 do
+					local f, k
+					if i < 20 then f, k = bxor(d, band(b, bxor(c, d))), 0x5A827999
+					elseif i < 40 then f, k = bxor(b, c, d), 0x6ED9EBA1
+					elseif i < 60 then f, k = bor(band(b, c), band(d, bor(b, c))), 0x8F1BBCDC
+					else f, k = bxor(b, c, d), 0xCA62C1D6 end
+					a, b, c, d, e = tobit(rol(a, 5) + f + e + k + w[i]), a, rol(b, 30), c, d
+				end
+				h0, h1, h2, h3, h4 = tobit(h0 + a), tobit(h1 + b), tobit(h2 + c), tobit(h3 + d), tobit(h4 + e)
+			end
+			return bit.tohex(h0)..bit.tohex(h1)..bit.tohex(h2)..bit.tohex(h3)..bit.tohex(h4)
+		end
+
+		local function say(text)
+			print("{ffffff}"..text)
+			if isSampLoaded() and isSampfuncsLoaded() and isSampAvailable() then
+				sampAddChatMessage("[MedicalHelper] {ffffff}"..text, 0xFF2E2E)
+			end
+		end
+
+		-- Возвращает текст ошибки или nil, если файл установлен
+		local function install(lib, url)
+			local path = dir.."\\"..lib.path
+			local temp = path..".tmp"
+			os.remove(temp)
+			local finished = false
+			downloadUrlToFile(url, temp, function(id, status)
+				if status == 58 then finished = true end -- STATUSEX_ENDDOWNLOAD
+			end)
+			local deadline = os.clock() + 120
+			while not finished and os.clock() < deadline do wait(100) end
+			if not finished then return "сервер не отвечает" end
+			local f = io.open(temp, "rb")
+			if not f then return "файл не скачался" end
+			local data = f:read("*a")
+			f:close()
+			if gitHash(data) ~= lib.sha then
+				os.remove(temp)
+				return "файл поврежден или изменен"
+			end
+			if not os.rename(temp, path) then
+				os.remove(temp)
+				return "нет доступа к папке"
+			end
+		end
+
+		function main()
+			say("Не хватает библиотек: "..#missing..". Загрузка...")
+			for _, name in ipairs({ "lib", "resource", "resource\\fonts" }) do
+				if not doesDirectoryExist(dir.."\\"..name) then createDirectory(dir.."\\"..name) end
+			end
+			local failed = {}
+			for _, lib in ipairs(missing) do
+				local problem
+				for try = 1, 4 do
+					-- нечетные попытки - наш репозиторий, четные - запасной источник
+					problem = install(lib, try % 2 == 1 and mirror..lib.path:match("[^\\]+$") or lib.url)
+					if not problem then break end
+					wait(1000)
+				end
+				print("{ffffff}"..lib.path..": "..(problem or "установлен"))
+				if problem then failed[#failed + 1] = lib.path.." ("..problem..")" end
+			end
+			-- антивирус может удалить файл сразу после установки
+			wait(2000)
+			if #failed == 0 then
+				for _, lib in ipairs(missing) do
+					if not doesFileExist(dir.."\\"..lib.path) then failed[#failed + 1] = lib.path.." (удален, проверьте антивирус)" end
+				end
+			end
+			if #failed == 0 then
+				say("Библиотеки установлены, перезапуск скрипта.")
+				thisScript():reload()
+				wait(-1)
+			end
+			while not isSampLoaded() or not isSampfuncsLoaded() or not isSampAvailable() do wait(500) end
+			say("Не удалось установить библиотеки:")
+			for _, text in ipairs(failed) do say(text) end
+			say("Проверьте интернет и антивирус, затем перезапустите скрипт (Ctrl+R).")
+		end
+
+		return -- без библиотек остальной код не запускаем
+	end
+end
+
 local vkeys, inicfg, imgui = require 'lib.vkeys', require 'inicfg', require 'imgui'
-imgui.ToggleButton = require('imgui_addons').ToggleButton
+
+-- Цвета задает main_style(): кружок вкл/выкл, фон вкл/выкл
+local toggle = { time = {}, colors = nil }
+function imgui.ToggleButton(id, value)
+	local pos, draw = imgui.GetCursorScreenPos(), imgui.GetWindowDrawList()
+	local height = imgui.GetTextLineHeightWithSpacing()
+	local width, radius = height * 1.55, height * 0.5
+	local clicked = imgui.InvisibleButton(id, imgui.ImVec2(width, height))
+	if clicked then
+		value.v = not value.v
+		toggle.time[id] = os.clock()
+	end
+	local shift = math.min((os.clock() - (toggle.time[id] or -1)) / 0.15, 1)
+	if not value.v then shift = 1 - shift end
+	local knob, back = toggle.colors[value.v and 1 or 2], toggle.colors[value.v and 3 or 4]
+	draw:AddRectFilled(imgui.ImVec2(pos.x, pos.y + height / 6), imgui.ImVec2(pos.x + width - 1, pos.y + height * 5 / 6), imgui.GetColorU32(back), 5)
+	draw:AddCircleFilled(imgui.ImVec2(pos.x + radius + shift * (width - radius * 2), pos.y + radius), radius - 0.75, imgui.GetColorU32(knob))
+	return clicked
+end
 
 local encoding = require 'encoding'
 encoding.default = 'CP1251'
 u8 = encoding.UTF8
 
-script_name("MedicalHelper")
-script_version("4.1.0")
-local sver = "4.1.0"
+local sver = "4.1.1"
+
+-- История изменений, новые версии сверху. Отсюда ее берут меню и файл changelog.txt.
+-- При выпуске версии добавьте блок сюда и поменяйте номер в script_version, sver и version.json.
+changelog = {
+	{ version = "4.1.1", author = "Twix Imperies", changes = {
+		"Скрипт сам скачивает недостающие библиотеки",
+		"Больше не нужны imgui_addons и crc32ffi",
+		"Журнал изменений в меню и в файле changelog.txt",
+	} },
+	{ version = "4.1.0", author = "Twix Imperies", changes = {
+		"Новый биндер",
+		"Стили оформления, можно создавать свои",
+		"Автообновление",
+		"Исправлены ошибки",
+	} },
+	{ version = "4.0.0", author = "zmarchev", changes = {
+		"Переработан внешний вид скрипта на imgui",
+		"Добавлены дополнительные окна с информацией",
+		"Обновлено кликабельное меню быстрых команд и отыгровок",
+		"Добавлены дополнительные настройки и функции",
+	} },
+	{ version = "3.0.0", author = "Twix Imperies", changes = {} },
+	{ version = "2.0.4", author = "Galileo_Galilei & Serhiy_Rubin", changes = {} },
+}
 
 -- Откуда брать обновления: папка с файлами version.json и MedicalHelper.lua, со слешем в конце.
 -- Например: "https://raw.githubusercontent.com/НИК/РЕПОЗИТОРИЙ/main/"
@@ -94,7 +264,6 @@ local files = {
 	"/lib/samp/events.lua",
 	"/lib/rkeys.lua",
 	"/lib/faIcons.lua",
-	"/lib/crc32ffi.lua",
 	"/lib/bitex.lua",
 	"/lib/MoonImGui.dll",
 	"/lib/matrix3x3.lua"
@@ -984,6 +1153,8 @@ function main()
 		io.close(file)
 	end
 
+	writeChangelog()
+
 	rptext = loadList(adress.config.."/MedicalHelper/roleplay.json")
 	if rptext then
 		for _, v in ipairs(rptext) do
@@ -1332,15 +1503,7 @@ function imgui.OnDrawFrame()
 						imgui.Text(u8'  /clmenu - Команда для вызова кликабельного меню;')
 						imgui.Text(u8'  /hl, /mc, /narko, /post, /mb, /ts, /mstop - описание и клавиши в разделе биндера;')
 						imgui.NewLine()
-						imgui.Text(u8'		История обновлений:')
-						imgui.Text(u8'  2.0.4 by Galileo_Galilei & Serhiy_Rubin')
-						imgui.Text(u8'  3.0.0 by Twix Imperies')
-						imgui.Text(u8'  4.0.0 by zmarchev')
-						imgui.Text(u8'  - Переработан внешний вид скрипта на imgui;')
-						imgui.Text(u8'  - Добавлены дополнительные окна с информацией;')
-						imgui.Text(u8'  - Обновлено кликабельное меню быстрых команд и отыгровок;')
-						imgui.Text(u8'  - Добавлены дополнительные настройки и функции;')
-						imgui.Text(u8'  4.1.0 by Twix Imperies - биндер, стили, автообновление, исправление ошибок')
+						if imgui.Button(fa.ICON_FILE_TEXT..u8'  История обновлений', imgui.ImVec2(190, 24)) then changelogOpen.v = not changelogOpen.v end
 						imgui.NewLine()
 						imgui.Text(u8'  Отдельное спасибо blast.hk и его пользователям, Rubin Mods, Mia_Twix & David_Guetta,')
 						imgui.Text(u8'  а так же игрокам Ministry of Health сервера Revolution за помощь в разработке скрипта.')
@@ -1962,6 +2125,7 @@ function imgui.OnDrawFrame()
 			drawKeyEditor()
 			variable.typing = imgui.GetIO().WantTextInput
 		imgui.End()
+		drawChangelog()
 	end
 ------------------------------------- Вырезанное окно мемберса --------------------------------
 
@@ -4966,8 +5130,7 @@ function main_style()
 	colors[clr.TextSelectedBg]			= c(accent, 0.60)
 	colors[clr.ModalWindowDarkening]	= c({0, 0, 0}, 0.55)
 
-	-- переключатели из imgui_addons хранят свои цвета отдельно
-	require('imgui_addons')._SETTINGS.ToggleButton.colors = { c(accent), c(mix(panel, text, 0.45)), c(mix(panel, accent, 0.35)), c(mix(bg, panel, 0.9)) }
+	toggle.colors = { c(accent), c(mix(panel, text, 0.45)), c(mix(panel, accent, 0.35)), c(mix(bg, panel, 0.9)) }
 end
 
 -- Цвета доп. окон остаются отдельной настройкой, стиль их меняет только по кнопке
@@ -5041,6 +5204,27 @@ function readFile(path)
 	return data
 end
 
+-- Дописывает в config\MedicalHelper\changelog.txt версии, которых там еще нет, с датой установки
+function writeChangelog()
+	local path = adress.folder.."\\changelog.txt"
+	local old = readFile(path)
+	local last
+	for version in (old or ""):gmatch("%] (%d[%d%.]*)") do last = version end
+	local text = {}
+	for i = #changelog, 1, -1 do
+		local v = changelog[i]
+		-- при первом запуске пишем только текущую версию
+		if last and isNewer(v.version, last) or not last and v.version == sver then
+			text[#text + 1] = os.date("[%d.%m.%Y %H:%M] ")..v.version
+			for _, change in ipairs(v.changes) do text[#text + 1] = "  - "..change end
+			text[#text + 1] = ""
+		end
+	end
+	if #text == 0 then return end
+	-- UTF-8 с меткой, чтобы блокнот на любом компьютере показал русский текст
+	writeFile(path, (old or "\239\187\191")..u8(table.concat(text, "\r\n").."\r\n"))
+end
+
 function updateFailed(reason, manual)
 	updater.status = "Не удалось обновить: "..reason
 	print("{ffffff}Обновление: {ff2e2e}"..reason)
@@ -5095,6 +5279,29 @@ function checkUpdate(manual)
 		runUpdate(manual)
 		updater.busy = false
 	end)
+end
+
+changelogOpen = imgui.ImBool(false)
+
+-- Отдельное окно с историей обновлений, видно только вместе с главным меню
+function drawChangelog()
+	if not changelogOpen.v then return end
+	imgui.SetNextWindowSize(imgui.ImVec2(480, 360), imgui.Cond.FirstUseEver)
+	imgui.SetNextWindowPos(imgui.ImVec2(w / 2, h / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+	if imgui.Begin(u8'История обновлений##changelog', changelogOpen, imgui.WindowFlags.NoCollapse) then
+		for i, v in ipairs(changelog) do
+			if i > 1 then
+				imgui.Spacing()
+				imgui.Separator()
+				imgui.Spacing()
+			end
+			imgui.TextColored(pal.accent, v.version)
+			imgui.SameLine()
+			imgui.TextDisabled(u8('by '..v.author))
+			for _, text in ipairs(v.changes) do imgui.Text(u8('  - '..text)) end
+		end
+	end
+	imgui.End()
 end
 
 function drawUpdate()
