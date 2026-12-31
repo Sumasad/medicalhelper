@@ -1,7 +1,7 @@
 require "lib.moonloader"
 
 script_name("MedicalHelper")
-script_version("4.1.1")
+script_version("4.1.2")
 
 ------------------------------------------- Установка библиотек --------------------------------------------
 -- Недостающие библиотеки скачиваются сами, затем скрипт перезапускается. Имеющиеся файлы не трогаем.
@@ -154,11 +154,14 @@ local encoding = require 'encoding'
 encoding.default = 'CP1251'
 u8 = encoding.UTF8
 
-local sver = "4.1.1"
+local sver = "4.1.2"
 
 -- История изменений, новые версии сверху. Отсюда ее берут меню и файл changelog.txt.
 -- При выпуске версии добавьте блок сюда и поменяйте номер в script_version, sver и version.json.
 changelog = {
+	{ version = "4.1.2", author = "Twix Imperies", changes = {
+		"Курсор больше не остается на экране, если скрипт обновился или перезапустился при открытом меню",
+	} },
 	{ version = "4.1.1", author = "Twix Imperies", changes = {
 		"Скрипт сам скачивает недостающие библиотеки",
 		"Больше не нужны imgui_addons и crc32ffi",
@@ -1122,6 +1125,16 @@ local buf_rptext = {
 	}
 }																
 
+-- После перезапуска с открытым меню игра через миг снова показывает курсор, поэтому первые две секунды убираем его и здесь
+local freed = { count = 0 }
+function freeCursor(open)
+	freed.at = freed.at or os.clock()
+	if freed.count == 4 or os.clock() - freed.at < 0.5 then return end
+	freed.at, freed.count = os.clock(), freed.count + 1
+	if open or isPauseMenuActive() or sampIsDialogActive() or sampIsChatInputActive() or sampIsCursorActive() or sampGetCursorMode() ~= 0 then return end
+	showCursor(false, false)
+end
+
 function main()
 	if not isSampLoaded() or not isSampfuncsLoaded() then return end
  	while not isSampAvailable() do wait(0) end
@@ -1323,6 +1336,7 @@ function main()
 		variable.myadds = 0
 	while true do
 		imgui.ShowCursor = buffer.nh_menu.v or buffer.clmenu.v
+		freeCursor(imgui.ShowCursor)
 		imgui.Process = buffer.stats_imgui.v or buffer.nh_menu.v or buffer.pluschat.v or buffer.clmenu.v
 		wait(0)
 		--	takehandle()
@@ -4646,6 +4660,12 @@ end
 
 function onScriptTerminate(scr, quit)
 	if scr == thisScript() then
+		-- курсор окна прячет поток imgui, а он остановится вместе со скриптом
+		if imgui.Process and imgui.ShowCursor then
+			imgui.Process = false
+			showCursor(false, false)
+		end
+		if checkCursor or checkCursorp then sampSetCursorMode(0) end
 		bindAutosave(true)
 		if editKey then lockPlayerControl(false) end
 	end
