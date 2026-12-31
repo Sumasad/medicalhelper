@@ -1,7 +1,7 @@
 require "lib.moonloader"
 
 script_name("MedicalHelper")
-script_version("4.1.2")
+script_version("4.1.3")
 
 ------------------------------------------- Установка библиотек --------------------------------------------
 -- Недостающие библиотеки скачиваются сами, затем скрипт перезапускается. Имеющиеся файлы не трогаем.
@@ -154,11 +154,14 @@ local encoding = require 'encoding'
 encoding.default = 'CP1251'
 u8 = encoding.UTF8
 
-local sver = "4.1.2"
+local sver = "4.1.3"
 
 -- История изменений, новые версии сверху. Отсюда ее берут меню и файл changelog.txt.
 -- При выпуске версии добавьте блок сюда и поменяйте номер в script_version, sver и version.json.
 changelog = {
+	{ version = "4.1.3", author = "Twix Imperies", changes = {
+		"Пока открыто меню, клавиши больше не срабатывают в игре, лаунчере и других скриптах",
+	} },
 	{ version = "4.1.2", author = "Twix Imperies", changes = {
 		"Курсор больше не остается на экране, если скрипт обновился или перезапустился при открытом меню",
 	} },
@@ -1337,6 +1340,7 @@ function main()
 	while true do
 		imgui.ShowCursor = buffer.nh_menu.v or buffer.clmenu.v
 		freeCursor(imgui.ShowCursor)
+		holdChat(buffer.nh_menu.v)
 		imgui.Process = buffer.stats_imgui.v or buffer.nh_menu.v or buffer.pluschat.v or buffer.clmenu.v
 		wait(0)
 		--	takehandle()
@@ -4657,6 +4661,70 @@ function bindAutosave(force)
 		if not force then applyBindCommands() end
 	end
 end
+
+-- Чат SAMP открывается раньше, чем клавиша доходит до скриптов: лаунчер читает ее первым. Поэтому, пока открыто окно,
+-- закрываем саму функцию открытия чата (CInput::Open, только SA-MP 0.3.7 R1), а потом возвращаем ее первый байт
+do
+	local memory = require "memory"
+	local place, saved
+	function holdChat(open)
+		if place == nil then
+			local base = getModuleHandle("samp.dll") or 0
+			if base == 0 then return end
+			local header = base + memory.getint32(base + 0x3C, true)
+			place = memory.getuint32(header + 0x28, true) == 0x31DF13 and base + 0x657E0
+		end
+		if not place then return end
+		local now = memory.getuint8(place, true)
+		if open then
+			-- 0x83 - обычное начало функции, 0xE9 - перехват лаунчера. 0xC3 значит, что чат уже придержал другой наш скрипт
+			if now == 0x83 or now == 0xE9 then
+				saved = now
+				memory.setuint8(place, 0xC3, true)
+			end
+		elseif saved then
+			if now == 0xC3 then memory.setuint8(place, saved, true) end
+			saved = nil
+		end
+	end
+	addEventHandler("onScriptTerminate", function(s) if s == thisScript() then holdChat(false) end end)
+end
+-- Пока открыто окно, клавиши не доходят до игры, лаунчера и других скриптов, даже если поле ввода потеряло фокус.
+-- isOpen() - открыто ли окно, isFree(key) - клавиши, которые нужны самому скрипту
+function guardKeys(isOpen, isFree)
+	local caught = {} -- нажатия, которые мы забрали: их отпускание тоже никому не нужно
+	addEventHandler("onWindowMessage", function(message, key)
+		if message == 0x008 then caught = {} end -- окно игры потеряло фокус
+		if message < 0x100 or message > 0x109 then return end
+		if message == 0x101 or message == 0x105 then
+			if caught[key] then
+				caught[key] = nil
+				consumeWindowMessage(true, true)
+			end
+			return -- клавишу зажали еще до открытия окна: игра должна узнать, что ее отпустили
+		end
+		if not isOpen() or isPauseMenuActive() or sampIsDialogActive() or sampIsChatInputActive() then return end
+		if message == 0x100 or message == 0x104 then
+			-- Esc, Shift, Ctrl, Alt, Win, снимок экрана F8, Alt + Tab и Alt + F4 работают как обычно
+			if key == 0x1B or key >= 0x10 and key <= 0x12 or key == 0x5B or key == 0x5C or key == 0x77 or message == 0x104 and (key == 0x09 or key == 0x73) then return end
+			if isFree and isFree(key) then return end
+			imgui.SwitchContext()
+			if imgui.GetIO().WantCaptureKeyboard then return end -- поле ввода активно, клавишу заберет сама библиотека окон
+			caught[key] = true
+		else
+			imgui.SwitchContext()
+			if imgui.GetIO().WantCaptureKeyboard then return end
+		end
+		consumeWindowMessage(true, true)
+	end)
+end
+-- клавиши, которыми открывают и закрывают меню, работают и в нем. Когда назначают клавишу, нужны все
+guardKeys(function() return buffer ~= nil and buffer.nh_menu ~= nil and buffer.nh_menu.v and not editKey end, function(key)
+	for i = 1, 2 do
+		for _, used in ipairs(cmdBind and cmdBind[i] and cmdBind[i].key or {}) do if used == key then return true end end
+	end
+	return false
+end)
 
 function onScriptTerminate(scr, quit)
 	if scr == thisScript() then
